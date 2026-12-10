@@ -1221,11 +1221,13 @@ const AttendanceSystem = () => {
                   onChange={(e) => void approvalAction({ action: 'setAutoApprove', enabled: e.target.checked })}
                 />
                 <span>
-                  Uyarısız cihaz değişikliklerini otomatik onayla
+                  Düşük riskli istekleri otomatik onayla
                   <span className="block text-xs text-gray-500">
-                    Her öğrenci için dönemde 1 kez. Öğretmenin işi azalır ama ağ değiştiren biri bu hakkı arkadaşı
-                    için bir kez kullanabilir; otomatik onaylananlar aşağıda listelenir ve iptal edilebilir.
-                    Şüpheli istekler hiçbir zaman otomatik onaylanmaz.
+                    Uyarısı olmayan ilk kayıt ve cihaz değişikliği istekleri size sorulmadan kabul edilir; öğrenci
+                    normal yoklama alındı ekranını görür. Cihaz değişikliğinde her öğrenci için 1 kez (cihaz kayıtlarını
+                    temizleyince yeniden başlar); ikincisi onayınıza düşer. Ağ değiştiren biri bu hakkı arkadaşı için
+                    bir kez kullanabilir; otomatik onaylananlar aşağıda listelenir ve iptal edilebilir.
+                    Orta ve yüksek riskli istekler hiçbir zaman otomatik onaylanmaz.
                   </span>
                 </span>
               </label>
