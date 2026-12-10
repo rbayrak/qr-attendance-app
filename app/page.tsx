@@ -34,6 +34,15 @@ interface ScannedQr {
   payload: QrPayload;
 }
 
+// Yoklama sonuçlandığında formun yerine gösterilen "bitti" ekranı: öğrenci
+// ekranda form kalınca yapacak bir şey kaldığını sanıyordu
+interface DoneScreen {
+  kind: 'recorded' | 'already' | 'pending';
+  name?: string;
+  week: number;
+  detail?: string;
+}
+
 interface AttendanceResponse {
   success?: boolean;
   error?: string;
@@ -105,12 +114,7 @@ async function signQr(password: string, week: number, expiresAtSec: number, plac
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-const lowerFirst = (text: string) => text.charAt(0).toLocaleLowerCase('tr-TR') + text.slice(1);
 const upperFirst = (text: string) => text.charAt(0).toLocaleUpperCase('tr-TR') + text.slice(1);
-
-// "Sn. Ad Soyad, yoklamanız ..." (ad bilinmiyorsa yalnızca cümle)
-const withGreeting = (name: string | undefined, text: string) =>
-  name ? `Sn. ${name}, ${lowerFirst(text)}` : upperFirst(text);
 
 // Öğretmen panelindeki risk etiketleri
 const RISK_LABEL = { strong: 'YÜKSEK RİSK', weak: 'ORTA RİSK', clean: 'DÜŞÜK RİSK' } as const;
@@ -283,6 +287,7 @@ const AttendanceSystem = () => {
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [pendingQr, setPendingQr] = useState<ScannedQr | null>(null);
+  const [doneScreen, setDoneScreen] = useState<DoneScreen | null>(null);
   const [inAppBrowser, setInAppBrowser] = useState<string | null>(null);
   const [ephemeralBrowser, setEphemeralBrowser] = useState<string | null>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
@@ -793,7 +798,13 @@ const AttendanceSystem = () => {
               studentId: trimmedId,
               timestamp: new Date().toISOString()
             }));
-            setStatus(`⏳ ${withGreeting(data.studentName, data.message || 'yoklamanız öğretmen onayına gönderildi.')}`);
+            setStatus('');
+            setDoneScreen({
+              kind: 'pending',
+              name: data.studentName,
+              week: qr.payload.week,
+              detail: data.message || 'Yoklamanız öğretmen onayına gönderildi; başka bir şey yapmanıza gerek yok.'
+            });
             return;
           }
 
@@ -803,12 +814,13 @@ const AttendanceSystem = () => {
               timestamp: new Date().toISOString()
             }));
 
-            if (data.isAlreadyAttended) {
-              setStatus(`✅ ${withGreeting(data.studentName, 'bu hafta için yoklamanız zaten alınmış')}`);
-            } else {
-              setStatus(`✅ ${withGreeting(data.studentName, 'yoklamanız başarıyla kaydedildi.')}` +
-                (data.registered && data.message ? ` ${data.message}` : ''));
-            }
+            setStatus('');
+            setDoneScreen({
+              kind: data.isAlreadyAttended ? 'already' : 'recorded',
+              name: data.studentName,
+              week: qr.payload.week,
+              detail: !data.isAlreadyAttended && data.registered && data.message ? data.message : undefined
+            });
             return;
           }
 
@@ -930,7 +942,7 @@ const AttendanceSystem = () => {
         />
       )}
       <div className="max-w-md mx-auto space-y-6">
-        {status && (
+        {status && !(mode === 'student' && doneScreen) && (
           <div className={`p-4 rounded-lg ${
             status.startsWith('❌') ? 'bg-red-100 text-red-800' :
             status.startsWith('⚠️') ? 'bg-yellow-100 text-yellow-800' :
@@ -1292,6 +1304,29 @@ const AttendanceSystem = () => {
 
           </div>
 
+        ) : doneScreen ? (
+          <div
+            className={`p-8 rounded-xl shadow-md text-center space-y-4 border-2 ${
+              doneScreen.kind === 'pending' ? 'bg-yellow-50 border-yellow-400' : 'bg-green-50 border-green-500'}`}
+            role="status"
+            aria-live="polite"
+          >
+            <div className="text-7xl" aria-hidden="true">{doneScreen.kind === 'pending' ? '⏳' : '✅'}</div>
+            {doneScreen.name && (
+              <p className="text-lg font-semibold text-gray-800">Sn. {doneScreen.name}</p>
+            )}
+            <h2 className={`text-2xl font-bold ${doneScreen.kind === 'pending' ? 'text-yellow-900' : 'text-green-800'}`}>
+              {doneScreen.kind === 'recorded' && `Hafta ${doneScreen.week} yoklamanız alındı`}
+              {doneScreen.kind === 'already' && `Hafta ${doneScreen.week} yoklamanız zaten alınmış`}
+              {doneScreen.kind === 'pending' && `Hafta ${doneScreen.week} yoklamanız onay bekliyor`}
+            </h2>
+            {doneScreen.detail && (
+              <p className="text-sm text-gray-700">{doneScreen.detail}</p>
+            )}
+            <p className="text-base font-semibold text-gray-800 pt-2 border-t border-gray-300">
+              İşleminiz tamamlandı. Bu sayfayı kapatabilirsiniz.
+            </p>
+          </div>
         ) : (
           <>
             {inAppBrowser && (

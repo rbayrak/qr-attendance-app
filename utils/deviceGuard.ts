@@ -29,10 +29,11 @@
 // tahmine dayalı durumlar reddedilmez, öğretmene bırakılır.
 //
 // Cihaz imzası: "hhhhhhhh-dddddd". İlk kısım donanım özellikleri (ekran, GPU vb.;
-// aynı model telefonlarda aynı), ikinci kısım tarayıcı sürümü, dil, karanlık mod,
-// depolama kotası ve Android'de telefon modeli gibi ayrıntılar. Çerez silinince
-// ikisi de değişmez. Tam imza + aynı ağ = güçlü benzerlik; yalnızca donanım
-// kısmı aynı = zayıf benzerlik (aynı model başka telefon ya da ağ/ayar değiştirmiş).
+// aynı model telefonlarda aynı), ikinci kısım tarayıcı sürümü, dil, karanlık mod
+// ve Android'de telefon modeli gibi ayrıntılar. Çerez silinince ikisi de değişmez.
+// Tam imza + aynı ağ (5 dk içinde) = güçlü benzerlik; tam imza aynı ama ağ farklı ya da
+// aynı ağdan yalnızca donanım kısmı aynı = zayıf benzerlik. Yalnızca donanım kısmı aynı,
+// ayrıntı da ağ da farklıysa (sınıftaki aynı model başka telefonlar) risk sayılmaz, not düşülür.
 //
 // Kayıt dönemi: son "Cihaz Kayıtlarını Temizle"den sonraki ilk 2 ders günü.
 // İsteğe bağlı otomatik onay: uyarısız cihaz değişikliği, öğrenci başına dönemde 1 kez.
@@ -254,10 +255,16 @@ export interface DeviceAnalysis {
   deviceOwner: Map<string, Binding>;
   /** öğrenci numarası -> öğrencinin kayıtlı cihazı */
   studentDevice: Map<string, Binding>;
-  /** Son sıfırlamadan sonra otomatik onay hakkını kullanmış öğrenciler */
+  /** Son sıfırlamadan sonra otomatik onay hakkını (cihaz değişikliği için) kullanmış öğrenciler */
   autoApprovalUsed: Set<string>;
   /** Son sıfırlamadan sonra öğretmen ya da otomatik onayla cihaz değiştirme sayısı */
   approvalCount: Map<string, number>;
+  /**
+   * Kayıt dönemi bittikten sonra onaylanan İLK KAYIT satırları. Bunlar cihaz değişikliği
+   * değildir: "daha önce N kez cihaz değişikliği onaylandı" sayısına ve otomatik onay
+   * hakkına sayılmaz (geç kaydolan öğrencinin ilk çerez kaybı yanlışlıkla "tekrar" görünüyordu).
+   */
+  registrationApprovals: Set<LogEntry>;
   autoApproveEnabled: boolean;
   /** Son sıfırlamadan sonraki ders günleri (gün anahtarı, sıralı) */
   classDays: string[];
@@ -293,18 +300,34 @@ export function analyzeDevices(log: SheetRows): DeviceAnalysis {
   const autoApprovalUsed = new Set<string>();
   const approvalCount = new Map<string, number>();
   const studentsPerDay = new Map<string, Set<string>>();
+  const registrationApprovals = new Set<LogEntry>();
+  // öğrenci|hafta -> o hafta için en son bekleyen isteğin nedeni (onay satırı hangi isteği onayladı?)
+  const pendingReason = new Map<string, PendingReason['code']>();
 
   for (const entry of entries) {
-    if (entry.result !== RESULT.recorded || !entry.studentId) continue;
-    if (entry.timestamp <= lastResetAt) continue;
+    if (!entry.studentId || entry.timestamp <= lastResetAt) continue;
+    if (entry.result === RESULT.pending) {
+      pendingReason.set(`${entry.studentId}|${entry.week}`, parseReasonTag(entry.note).code);
+      continue;
+    }
+    if (entry.result !== RESULT.recorded) continue;
 
     const day = istanbulDayKey(entry.timestamp);
     if (!studentsPerDay.has(day)) studentsPerDay.set(day, new Set());
     studentsPerDay.get(day)!.add(entry.studentId);
 
-    if (entry.note.startsWith(NOTE_AUTO_APPROVED)) autoApprovalUsed.add(entry.studentId);
-    if (entry.note.startsWith(NOTE_AUTO_APPROVED) || entry.note.startsWith(NOTE_TEACHER_APPROVED)) {
-      approvalCount.set(entry.studentId, (approvalCount.get(entry.studentId) ?? 0) + 1);
+    const autoApproved = entry.note.startsWith(NOTE_AUTO_APPROVED);
+    if (autoApproved || entry.note.startsWith(NOTE_TEACHER_APPROVED)) {
+      // Otomatik onay notu türünü kendi yazar; öğretmen onayında onaylanan isteğe bakılır
+      const isRegistration = autoApproved
+        ? entry.note.startsWith(`${NOTE_AUTO_APPROVED} (ilk kayıt`)
+        : pendingReason.get(`${entry.studentId}|${entry.week}`) === 'firstRegistration';
+      if (isRegistration) {
+        registrationApprovals.add(entry);
+      } else {
+        if (autoApproved) autoApprovalUsed.add(entry.studentId);
+        approvalCount.set(entry.studentId, (approvalCount.get(entry.studentId) ?? 0) + 1);
+      }
     }
 
     if (!entry.deviceId) continue;
@@ -320,7 +343,7 @@ export function analyzeDevices(log: SheetRows): DeviceAnalysis {
 
   return {
     entries, lastResetAt, lastClearAt, deviceOwner, studentDevice,
-    autoApprovalUsed, approvalCount, autoApproveEnabled, classDays
+    autoApprovalUsed, approvalCount, registrationApprovals, autoApproveEnabled, classDays
   };
 }
 
@@ -509,7 +532,8 @@ function historySignals(
   for (const entry of analysis.entries) {
     if (entry.timestamp >= subject.timestamp) break;
     if (entry.timestamp <= analysis.lastResetAt || entry.studentId !== subject.studentId) continue;
-    if (entry.result === RESULT.recorded &&
+    // Geç gelen öğrencinin onaylanan ilk kaydı cihaz değişikliği değildir, sayılmaz
+    if (entry.result === RESULT.recorded && !analysis.registrationApprovals.has(entry) &&
       (entry.note.startsWith(NOTE_AUTO_APPROVED) || entry.note.startsWith(NOTE_TEACHER_APPROVED))) {
       earlierApprovals++;
     }
@@ -598,9 +622,15 @@ export function warningsFor(
   }
 
   let sameNetwork: LogEntry | null = null;
-  let sameModelOnly: LogEntry | null = null;
+  // Zayıf benzerlik (orta risk): tam imza birebir aynı ama ağ farklı / ara 5 dk'dan uzun
+  // (çerezini silip ağ değiştiren aynı telefon böyle görünür) ya da aynı ağdan aynı model
+  // ama tarayıcı ayrıntısı farklı (aynı telefondaki ikinci tarayıcı böyle görünür)
+  let similar: LogEntry | null = null;
+  let similarCount = 0;
+  // Yalnızca modeli aynı (ayrıntısı da ağı da farklı): sınıftaki aynı model başka telefonlar
+  // hep böyle görünür, bu yüzden risk sayılmaz; yalnızca bilgi satırı olarak yazılır
+  let modelOnlyCount = 0;
   let sameBrowser: LogEntry | null = null;
-  let sameModelCount = 0;
   // Kontrol listesinde (recordedOnly) öğretmenin kendi kararıyla yazdığı yoklamalar uyarı
   // kaynağı sayılmaz: öğretmen o ikiliyi onay kartında zaten görüp karar verdi. Aksi halde
   // "yine de yoklama ver" sonrası telefonun asıl sahibinin geçerli kaydı şüpheli görünürdü.
@@ -619,13 +649,16 @@ export function warningsFor(
     const closer = (current: LogEntry | null) =>
       !current || Math.abs(subject.timestamp - entry.timestamp) < Math.abs(subject.timestamp - current.timestamp);
     if (!modelKnown || !sameHardware(entry.model, subject.model)) continue;
-    sameModelCount++;
+    const fullMatch = sameFullModel(entry.model, subject.model);
+    const sameIp = !!entry.ip && entry.ip === subject.ip;
     // Yüksek risk: 5 dk içinde aynı ağdan, aynı cihaz imzasıyla başka öğrenci (aynı telefon olabilir)
-    if (sameFullModel(entry.model, subject.model) && entry.ip && entry.ip === subject.ip &&
-      Math.abs(delta) <= SUSPICION_WINDOW_MS) {
+    if (fullMatch && sameIp && Math.abs(delta) <= SUSPICION_WINDOW_MS) {
       if (closer(sameNetwork)) sameNetwork = entry;
-    } else if (closer(sameModelOnly)) {
-      sameModelOnly = entry;
+    } else if (fullMatch || sameIp) {
+      similarCount++;
+      if (closer(similar)) similar = entry;
+    } else {
+      modelOnlyCount++;
     }
   }
 
@@ -657,12 +690,19 @@ export function warningsFor(
   }
   if (sameNetwork) {
     warnings.push({ level: 'strong', text: `Aynı ağdan ve aynı cihaz imzasıyla ${describe(sameNetwork)}` });
-  } else if (sameModelOnly) {
+  } else if (similar) {
     warnings.push({
       level: 'weak',
-      text: `Aynı model telefondan (farklı ağ / ayar ya da 5 dk'dan uzun arayla) ${describe(sameModelOnly)}` +
-        (sameModelCount > 1 ? `; bu aralıkta aynı modelden ${sameModelCount} kayıt var` : '')
+      text: (sameFullModel(similar.model, subject.model)
+        ? 'Aynı cihaz imzasıyla (model ve tarayıcı ayrıntıları birebir aynı; farklı ağdan ya da 5 dk\'dan uzun arayla) '
+        : 'Aynı ağdan, aynı model telefondan (tarayıcı ayrıntıları farklı; aynı telefondaki ikinci bir tarayıcı olabilir) ') +
+        describe(similar) +
+        (similarCount > 1 ? `; bu aralıkta benzer ${similarCount} kayıt var` : '')
     });
+  }
+  if (modelOnlyCount > 0) {
+    notes.push(`Bu aralıkta aynı model telefondan ${modelOnlyCount} kayıt daha var ` +
+      '(tarayıcı ayrıntıları ve ağı farklı; yaygın modellerde olağandır, risk sayılmadı)');
   }
 
   // Bu öğrenci için bugün başka öğrencinin tarayıcısından denendi mi?
